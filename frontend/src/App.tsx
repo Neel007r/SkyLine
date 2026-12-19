@@ -1,11 +1,15 @@
 import "./App.css";
 import { useEffect, useState } from "react";
 import type { Tenant } from "./types/Tenant";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import { LoginPage } from "./pages/LoginPage";
+import { tenantApi } from "./api/authApi";
 
-const API_URL = "http://localhost:8080/api/v1/tenants";
 
-function App() {
+function TenantManagement() {
+  const { user, token, logout, isAuthenticated } = useAuth();
   const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [tenantsLoading, setTenantsLoading] = useState(true);
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -18,24 +22,39 @@ function App() {
   const [messageType, setMessageType] = useState<"success" | "error" | "">("");
 
   const fetchTenants = async () => {
-    const response = await fetch(API_URL);
+    if (!token) return;
 
-    if (!response.ok) {
-      throw new Error("Unable to load tenants.");
+    try {
+      const data: Tenant[] = await tenantApi.getAll(token);
+      setTenants(data);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Unauthorized') {
+        logout();
+      } else {
+        setMessage(error instanceof Error ? error.message : "Unable to load tenants.");
+        setMessageType("error");
+      }
+    } finally {
+      setTenantsLoading(false);
     }
-
-    const data: Tenant[] = await response.json();
-    setTenants(data);
   };
 
   useEffect(() => {
-    fetchTenants();
-  }, []);
+    if (isAuthenticated) {
+      fetchTenants();
+    }
+  }, [isAuthenticated, token]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
 
     if (!validateForm()) {
+      return;
+    }
+
+    if (!token) {
+      setMessage("Not authenticated");
+      setMessageType("error");
       return;
     }
 
@@ -50,35 +69,22 @@ function App() {
     };
 
     try {
-      const response = await fetch(
-        editingId === null
-          ? API_URL
-          : `${API_URL}/${editingId}`,
-        {
-          method: editingId === null ? "POST" : "PUT",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(tenant),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Unable to save tenant.");
+      if (editingId === null) {
+        await tenantApi.create(token, tenant);
+        setMessage("Tenant added successfully.");
+      } else {
+        await tenantApi.update(token, editingId, tenant);
+        setMessage("Tenant updated successfully.");
       }
-
-      await response.json();
-
-      setMessage(
-        editingId === null
-          ? "Tenant added successfully."
-          : "Tenant updated successfully."
-      );
       setMessageType("success");
 
       await fetchTenants();
       clearForm();
     } catch (error) {
+      if (error instanceof Error && error.message === 'Unauthorized') {
+        logout();
+        return;
+      }
       setMessage(
         error instanceof Error
           ? error.message
@@ -89,7 +95,6 @@ function App() {
   };
 
   const handleEdit = (tenant: Tenant) => {
-    console.log("Editing tenant:", tenant);
     setEditingId(tenant.id);
     setFirstName(tenant.firstName);
     setLastName(tenant.lastName);
@@ -97,12 +102,24 @@ function App() {
     setPhone(tenant.phone);
   };
 
-  const handleDelete = (id: number) => {
-    fetch(`${API_URL}/${id}`, {
-      method: "DELETE",
-    }).then(() => {
-      fetchTenants();
-    });
+  const handleDelete = async (id: number) => {
+    if (!token) return;
+
+    try {
+      await tenantApi.delete(token, id);
+      await fetchTenants();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Unauthorized') {
+        logout();
+        return;
+      }
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to delete tenant."
+      );
+      setMessageType("error");
+    }
   };
 
   const clearForm = () => {
@@ -148,6 +165,12 @@ function App() {
         <div>
           <h1>SkyLine</h1>
           <span>Tenant Management System</span>
+        </div>
+        <div className="header-user">
+          <span className="user-info">{user?.firstName} {user?.lastName} ({user?.role})</span>
+          <button className="logout-button" onClick={logout}>
+            Logout
+          </button>
         </div>
       </header>
 
@@ -290,6 +313,10 @@ function App() {
               </thead>
 
               <tbody>
+                {tenantsLoading && <tr><td colSpan={4}>Loading tenants?</td></tr>}
+                {!tenantsLoading && tenants.length === 0 && !message && (
+                  <tr><td colSpan={4}>No tenants yet.</td></tr>
+                )}
                 {tenants.map((tenant) => (
                   <tr key={tenant.id}>
                     <td>
@@ -327,6 +354,20 @@ function App() {
 
       </main>
     </div>
+  );
+}
+
+function AuthenticatedApp() {
+  const { isLoading, isAuthenticated } = useAuth();
+  if (isLoading) return <p role="status">Loading?</p>;
+  return isAuthenticated ? <TenantManagement /> : <LoginPage />;
+}
+
+function App() {
+  return (
+    <AuthProvider>
+      <AuthenticatedApp />
+    </AuthProvider>
   );
 }
 
